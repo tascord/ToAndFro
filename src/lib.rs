@@ -22,6 +22,17 @@ fn renamed(attrs: &[syn::Attribute]) -> Option<String> {
                 .value()
         })
 }
+fn aliases(attrs: &[syn::Attribute]) -> Vec<String> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("alias"))
+        .map(|attr| {
+            attr.parse_args::<syn::LitStr>()
+                .expect("#[alias(...)] expects a string")
+                .value()
+        })
+        .collect()
+}
 
 fn check_case(args: TokenStream) {
     let mut args = args.into_iter();
@@ -40,7 +51,7 @@ fn map_variant(
     input_attrs: &[syn::Attribute],
     case_attr: &str,
     reject_if_present: bool,
-    mut cb: impl FnMut(&Ident, String) -> proc_macro2::TokenStream,
+    mut cb: impl FnMut(&Ident, String, &[syn::Attribute]) -> proc_macro2::TokenStream,
 ) -> Vec<proc_macro2::TokenStream> {
     let default_caser: Caser = Rc::new(Box::new(|s| s.to_string()));
     let default_caser = match_supplied_casing(case_attr, input_attrs).unwrap_or(default_caser);
@@ -60,7 +71,7 @@ fn map_variant(
             let cased_name =
                 renamed(&variant.attrs).unwrap_or_else(|| caser(variant_name.to_string().as_str()));
 
-            cb(variant_name, cased_name)
+            cb(variant_name, cased_name, &variant.attrs)
         })
         .collect()
 }
@@ -78,7 +89,7 @@ fn preamble(input: DeriveInput) -> (DeriveInput, Ident, DataEnum) {
 /// Generate automatic implementations of `FromStr`, `TryFrom<str-like>`, `Display`, `Debug`, `PartialEq`, `Eq` and `Hash` for an enum.
 #[proc_macro_derive(
     ToAndFro,
-    attributes(input_case, output_case, default, reject, casing, serde, rename)
+    attributes(input_case, output_case, default, reject, casing, serde, rename, alias)
 )]
 pub fn tf_derive(input: TokenStream) -> TokenStream {
     let (input, name, data) = preamble(parse_macro_input!(input as DeriveInput));
@@ -93,9 +104,14 @@ pub fn tf_derive(input: TokenStream) -> TokenStream {
         &input.attrs,
         "input_case",
         true,
-        |variant_name, cased_name| {
+        |variant_name, cased_name, attrs| {
+            let alias_names = aliases(attrs);
+
             quote! {
                 #cased_name => Ok(#name::#variant_name),
+                #(
+                    #alias_names => Ok(#name::#variant_name),
+                )*
             }
         },
     );
@@ -106,7 +122,7 @@ pub fn tf_derive(input: TokenStream) -> TokenStream {
         &input.attrs,
         "output_case",
         false,
-        |variant_name, _| {
+        |variant_name, _, _| {
             quote! {
                 #name::#variant_name => {
                     f.write_str(stringify!(#name))?;
@@ -123,7 +139,7 @@ pub fn tf_derive(input: TokenStream) -> TokenStream {
         &input.attrs,
         "output_case",
         false,
-        |variant_name, cased_name| {
+        |variant_name, cased_name, _| {
             quote! {
                 #name::#variant_name => #cased_name,
             }
@@ -135,7 +151,7 @@ pub fn tf_derive(input: TokenStream) -> TokenStream {
         &input.attrs,
         "output_case",
         false,
-        |variant_name, _| {
+        |variant_name, _, _| {
             quote! {
                 #name::#variant_name => #name::#variant_name,
             }
@@ -190,6 +206,7 @@ pub fn tf_derive(input: TokenStream) -> TokenStream {
     };
 
     let expanded = quote! {
+        use std::str::FromStr as _;
 
         #default_impl
         #serde_impl
@@ -437,6 +454,18 @@ pub fn rename(args: TokenStream, input: TokenStream) -> TokenStream {
     if args.clone().into_iter().count() != 1 {
         panic!("#[rename(\"...\")] takes one string argument");
     }
+
+    input
+}
+
+/// Adds an alternative string representation accepted when parsing a variant.
+#[proc_macro_attribute]
+pub fn alias(args: TokenStream, input: TokenStream) -> TokenStream {
+    if args.clone().into_iter().count() != 1 {
+        panic!("#[alias(\"...\")] takes one string argument");
+    }
+
+    let _ = syn::parse::<syn::LitStr>(args).expect("#[alias(...)] expects a string");
 
     input
 }
